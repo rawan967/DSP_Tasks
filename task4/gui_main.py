@@ -56,6 +56,68 @@ class ShiftDialog(simpledialog.Dialog):
         self.direction = self.dir_var.get()
 
 
+class SecondSignalDialog(simpledialog.Dialog):
+    """Ask for the second signal h(n): typed by hand or loaded from a file."""
+
+    def __init__(self, parent, title):
+        self.file_path = None
+        self.signal = None          # (indices, samples) when the user pressed OK
+        super().__init__(parent, title)
+
+    def body(self, master):
+        self.configure(bg=WHITE)
+        master.configure(bg=WHITE)
+        self.mode = tk.StringVar(value="manual")
+        self.values_var = tk.StringVar(value="1, 1, 1")
+        self.start_var = tk.StringVar(value="0")
+        self.path_var = tk.StringVar(value="(no file chosen)")
+
+        ttk.Radiobutton(master, text="Type samples:", variable=self.mode,
+                        value="manual").grid(row=0, column=0, sticky="w")
+        self.values_entry = ttk.Entry(master, textvariable=self.values_var, width=30)
+        self.values_entry.grid(row=0, column=1, columnspan=2, padx=6, pady=3)
+        ttk.Label(master, text="First index n:").grid(row=1, column=0, sticky="e")
+        ttk.Entry(master, textvariable=self.start_var, width=8).grid(row=1, column=1, sticky="w", padx=6)
+
+        ttk.Separator(master).grid(row=2, column=0, columnspan=3, sticky="ew", pady=8)
+
+        ttk.Radiobutton(master, text="Load from file:", variable=self.mode,
+                        value="file").grid(row=3, column=0, sticky="w")
+        ttk.Label(master, textvariable=self.path_var, foreground=GRAY,
+                  width=22).grid(row=3, column=1, sticky="w", padx=6)
+        ttk.Button(master, text="Browse...", style="Accent.TButton",
+                   command=self._browse).grid(row=3, column=2)
+        return self.values_entry
+
+    def _browse(self):
+        path = filedialog.askopenfilename(parent=self, title="Open second signal",
+                                          filetypes=[("Text files", "*.txt"), ("All files", "*.*")])
+        if path:
+            self.file_path = path
+            self.path_var.set(os.path.basename(path))
+            self.mode.set("file")
+
+    def validate(self):
+        try:
+            if self.mode.get() == "file":
+                if not self.file_path:
+                    raise ValueError("Choose a signal file first.")
+                idx, s = ops.ReadSignalFileM(self.file_path)
+                if not s:
+                    raise ValueError("No samples found in the file.")
+            else:
+                s = [float(v) for v in self.values_var.get().replace(",", " ").split()]
+                if not s:
+                    raise ValueError("Enter at least one sample.")
+                n0 = int(self.start_var.get())
+                idx = list(range(n0, n0 + len(s)))
+        except Exception as e:
+            messagebox.showerror("Invalid input", str(e), parent=self)
+            return False
+        self.signal = (idx, s)
+        return True
+
+
 class App:
     PLOT_STEM_LIMIT = 100          # use stem plot for short signals, line plot for long ones
 
@@ -126,6 +188,7 @@ class App:
         td.add_command(label="Delay / Advance Folded Signal...", command=self.do_shift_folded)
         td.add_separator()
         td.add_command(label="Remove DC Component", command=self.do_remove_dc)
+        td.add_command(label="Convolution...", command=self.do_convolution)
         bar.add_cascade(label="Time Domain", menu=td)
 
     # ----------------------------------------------------------- layout
@@ -169,6 +232,7 @@ class App:
             ("Fold", self.do_fold),
             ("Delay / Advance Folded", self.do_shift_folded),
             ("Remove DC Component", self.do_remove_dc),
+            ("Convolution", self.do_convolution),
         ):
             ttk.Button(ops_box, text=text, style="Op.TButton", command=cmd).pack(fill="x", pady=2)
 
@@ -191,9 +255,8 @@ class App:
         right = ttk.Frame(self.root)
         right.pack(side="right", fill="both", expand=True)
         self.fig = Figure(figsize=(7, 6), dpi=100, facecolor=WHITE)
-        self.ax_in = self.fig.add_subplot(211)
-        self.ax_out = self.fig.add_subplot(212)
         self.canvas = FigureCanvasTkAgg(self.fig, master=right)
+        self._make_axes(False)
         NavigationToolbar2Tk(self.canvas, right).update()
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
 
@@ -204,15 +267,9 @@ class App:
         self.result = None
         self.res_title.set("(no operation yet)")
         self._show_text("")
-        self._plot(self.ax_in, idx, s, "Input signal x(n)")
-        self.ax_out.clear()
-        self.ax_out.set_facecolor(WHITE)
-        self.ax_out.set_title("Output (choose an operation from the Time Domain menu)",
-                              color=GRAY, fontsize=11, loc="left")
-        self.ax_out.tick_params(colors=GRAY)
-        for sp in self.ax_out.spines.values():
-            sp.set_color(GRAY_LIGHT)
-        self.ax_out.grid(True, color=GRAY_LIGHT, linewidth=0.8)
+        self._make_axes(False)
+        self._plot(self.ax_in, idx, s, "Input signal x(n)", GRAY)
+        self._style_empty(self.ax_out, "Output (choose an operation from the Time Domain menu)")
         self._redraw()
 
     def load_manual(self):
@@ -262,14 +319,20 @@ class App:
             return False
         return True
 
-    def _finish(self, title, idx, s):
+    def _finish(self, title, idx, s, second=None):
+        """Show the result. 'second' = (idx, samples) of h(n) -> adds a third plot."""
         self.result = (idx, s, title)
         self.res_title.set("%s  (%d samples)" % (title, len(s)))
         lines = ["n\ty(n)"] + ["%d\t%.4f" % (i, v) for i, v in list(zip(idx, s))[:200]]
         if len(s) > 200:
             lines.append("... (%d more)" % (len(s) - 200))
         self._show_text("\n".join(lines))
-        self._plot(self.ax_out, idx, s, title)
+
+        self._make_axes(second is not None)
+        self._plot(self.ax_in, *self.signal, "Input signal x(n)", GRAY)
+        if second is not None:
+            self._plot(self.ax_in2, *second, "Second signal h(n)", GRAY)
+        self._plot(self.ax_out, idx, s, title, NAVY)
         self._redraw()
 
     def do_smoothing(self):
@@ -323,11 +386,37 @@ class App:
             mean = sum(self.signal[1]) / len(self.signal[1])
             self._finish("DC removed (mean = %.4f)" % mean, idx, s)
 
+    def do_convolution(self):
+        if not self._need_signal():
+            return
+        d = SecondSignalDialog(self.root, "Convolution - second signal h(n)")
+        if d.signal is None:
+            return
+        idx2, s2 = d.signal
+        idx, s = ops.ConvolveSignals(*self.signal, idx2, s2)
+        self._finish("Convolution  y(n) = x(n) * h(n)", idx, s, second=(idx2, s2))
+
     # ------------------------------------------------------------ drawing
-    def _plot(self, ax, idx, s, title):
+    def _make_axes(self, with_second):
+        """2 plots (input / output) or 3 plots (x, h, output) for convolution."""
+        self.fig.clear()
+        rows = 3 if with_second else 2
+        self.ax_in = self.fig.add_subplot(rows, 1, 1)
+        self.ax_in2 = self.fig.add_subplot(rows, 1, 2) if with_second else None
+        self.ax_out = self.fig.add_subplot(rows, 1, rows)
+
+    def _style_empty(self, ax, title):
         ax.clear()
-        # input signal in gray, results in navy
-        color = GRAY if title.startswith("Input") else NAVY
+        ax.set_facecolor(WHITE)
+        ax.set_title(title, color=GRAY, fontsize=11, loc="left")
+        ax.tick_params(colors=GRAY)
+        for sp in ax.spines.values():
+            sp.set_color(GRAY_LIGHT)
+        ax.grid(True, color=GRAY_LIGHT, linewidth=0.8)
+
+    def _plot(self, ax, idx, s, title, color=NAVY):
+        ax.clear()
+        # input signals in gray, results in navy
         ax.set_facecolor(WHITE)
         if len(s) <= self.PLOT_STEM_LIMIT:
             marker, stems, base = ax.stem(idx, s)

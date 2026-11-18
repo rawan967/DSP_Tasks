@@ -12,7 +12,6 @@ from CompareSignals import SignalsAreEqual
 from dsp_operations import (
     ReadSignalFileM,
     MovingAverage,
-    ShiftSignal,
     FoldSignal,
     ShiftFoldedSignal,
     RemoveDCTime,
